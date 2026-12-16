@@ -25,8 +25,7 @@ powershell -ExecutionPolicy Bypass -File .\run-with-ai.ps1
 
 ## 部署
 
-- `docs/` 保存 GitHub Pages 使用的静态前端。
-- Spring Boot 后端可使用 `Dockerfile` 与 `render.yaml` 部署到 Render。
+- Spring Boot 应用可使用 `Dockerfile` 与 `render.yaml` 部署到 Render，前端由同一服务提供。
 - `AI_API_KEY` 通过部署环境变量配置。
 
 ## 构建与测试
@@ -42,4 +41,4 @@ mvn -DskipTests package
 - HTML、CSS、JavaScript
 - ASCII DXF 解析与生成
 - Java2D 图像处理
-- Docker、GitHub Pages、Render
+- Docker、Render
