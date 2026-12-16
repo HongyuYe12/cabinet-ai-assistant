@@ -19,128 +19,481 @@ import org.springframework.stereotype.Service;
 @Service
 public class VisionAnalysisService {
     private static final int MAX_SIDE = 1000;
+    private static final int DARK_PIXEL_THRESHOLD = 175;
+    private static final int CHANGED_PIXEL_THRESHOLD = 38;
+    private static final int[] NEIGHBOR_X = {1, -1, 0, 0};
+    private static final int[] NEIGHBOR_Y = {0, 0, 1, -1};
+    private static final Color[] ROOM_COLORS = {
+        new Color(37, 99, 235),
+        new Color(22, 163, 74),
+        new Color(147, 51, 234),
+        new Color(245, 158, 11)
+    };
 
     public Map<String, Object> analyzeFloorPlan(byte[] bytes) throws Exception {
         BufferedImage image = scaleDown(read(bytes), MAX_SIDE);
-        int width = image.getWidth(), height = image.getHeight();
-        boolean[][] dark = new boolean[height][width], walls = new boolean[height][width], thin = new boolean[height][width];
-        int wallPixels = 0;
-        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) dark[y][x] = luminance(image.getRGB(x, y)) < 175;
-        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
-            if (!dark[y][x]) continue;
-            walls[y][x] = countNearby(dark, x, y, 2) >= 8; thin[y][x] = !walls[y][x];
-            if (walls[y][x]) wallPixels++;
-        }
+        int width = image.getWidth();
+        int height = image.getHeight();
 
-        List<Component> rooms = components(invert(dilate(walls, 2)), Math.max(250, width * height / 350)).stream()
-                .filter(c -> !c.touchesBorder).limit(20).toList();
-        List<Component> openings = components(thin, 8).stream()
-                .filter(c -> !c.touchesBorder && c.area <= Math.max(600, width * height / 120)).limit(80).toList();
+        boolean[][] darkPixels = findDarkPixels(image);
+        boolean[][] wallPixels = new boolean[height][width];
+        boolean[][] thinPixels = new boolean[height][width];
+        int wallPixelCount = classifyDarkPixels(darkPixels, wallPixels, thinPixels);
 
-        BufferedImage annotated = copy(image);
-        Graphics2D g = annotated.createGraphics();
-        g.setComposite(AlphaComposite.SrcOver.derive(0.22f));
-        Color[] roomColors = {new Color(37, 99, 235), new Color(22, 163, 74), new Color(147, 51, 234), new Color(245, 158, 11)};
-        int index = 0;
-        for (Component room : rooms) {
-            g.setColor(roomColors[index++ % roomColors.length]);
-            g.fillRect(room.minX, room.minY, room.maxX - room.minX + 1, room.maxY - room.minY + 1);
-        }
-        g.dispose();
-        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
-            if (walls[y][x]) annotated.setRGB(x, y, blend(annotated.getRGB(x, y), 0xFFE11D48, 0.62));
-            else if (thin[y][x]) annotated.setRGB(x, y, blend(annotated.getRGB(x, y), 0xFF06B6D4, 0.70));
-        }
+        int minimumRoomArea = Math.max(250, width * height / 350);
+        List<Component> rooms = components(invert(dilate(wallPixels, 2)), minimumRoomArea).stream()
+                .filter(component -> !component.touchesBorder)
+                .limit(20)
+                .toList();
 
+        int maximumOpeningArea = Math.max(600, width * height / 120);
+        List<Component> openings = components(thinPixels, 8).stream()
+                .filter(component ->
+                        !component.touchesBorder && component.area <= maximumOpeningArea)
+                .limit(80)
+                .toList();
+
+        BufferedImage annotated = annotateFloorPlan(image, wallPixels, thinPixels, rooms);
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("imageWidth", width); result.put("imageHeight", height);
-        result.put("wallCoveragePercent", round(wallPixels * 100.0 / (width * height)));
-        result.put("roomRegionCount", rooms.size()); result.put("doorWindowCandidateCount", openings.size());
+        result.put("imageWidth", width);
+        result.put("imageHeight", height);
+        result.put(
+                "wallCoveragePercent",
+                round(wallPixelCount * 100.0 / (width * height)));
+        result.put("roomRegionCount", rooms.size());
+        result.put("doorWindowCandidateCount", openings.size());
         result.put("roomRegions", rooms.stream().map(Component::asMap).toList());
         result.put("annotatedImage", pngDataUrl(annotated));
-        result.put("legend", Map.of("red", "墙体候选", "cyan", "门窗/细线候选", "colorBlocks", "封闭房间区域"));
-        result.put("method", "本地启发式分割 MVP（灰度阈值、形态学加粗、连通区域分析）");
-        result.put("warnings", List.of("复杂彩色图纸、低清扫描和非标准符号需要人工复核或训练分割模型。"));
+        result.put(
+                "legend",
+                Map.of(
+                        "red", "墙体候选",
+                        "cyan", "门窗/细线候选",
+                        "colorBlocks", "封闭房间区域"));
+        result.put("method", "灰度阈值、形态学加粗与连通区域分析");
+        result.put(
+                "warnings",
+                List.of("复杂彩色图纸、低清扫描和非标准符号需要人工复核或训练分割模型。"));
         return result;
     }
 
-    public Map<String, Object> compare(byte[] referenceBytes, byte[] actualBytes) throws Exception {
-        BufferedImage reference = fit(read(referenceBytes), 720, 540), actual = fit(read(actualBytes), 720, 540);
-        int bestDx = 0, bestDy = 0; double bestError = Double.POSITIVE_INFINITY;
-        for (int dy = -24; dy <= 24; dy += 4) for (int dx = -24; dx <= 24; dx += 4) {
-            double error = sampledError(reference, actual, dx, dy, 5);
-            if (error < bestError) { bestError = error; bestDx = dx; bestDy = dy; }
+    public Map<String, Object> compare(byte[] referenceBytes, byte[] actualBytes)
+            throws Exception {
+        BufferedImage reference = fit(read(referenceBytes), 720, 540);
+        BufferedImage actual = fit(read(actualBytes), 720, 540);
+        Alignment alignment = findBestAlignment(reference, actual);
+
+        BufferedImage heatmap = copy(actual);
+        long totalDifference = 0;
+        long changedPixels = 0;
+        long comparedPixels = 0;
+
+        for (int y = 0; y < actual.getHeight(); y++) {
+            for (int x = 0; x < actual.getWidth(); x++) {
+                int referenceX = x - alignment.offsetX;
+                int referenceY = y - alignment.offsetY;
+                if (!contains(reference, referenceX, referenceY)) {
+                    continue;
+                }
+
+                int difference = Math.abs(
+                        luminance(reference.getRGB(referenceX, referenceY))
+                                - luminance(actual.getRGB(x, y)));
+                totalDifference += difference;
+                comparedPixels++;
+
+                if (difference > CHANGED_PIXEL_THRESHOLD) {
+                    changedPixels++;
+                }
+                if (difference > 18) {
+                    double opacity = Math.min(0.84, 0.28 + difference / 330.0);
+                    heatmap.setRGB(x, y, blend(heatmap.getRGB(x, y), 0xFFEF4444, opacity));
+                }
+            }
         }
-        for (int dy = bestDy - 3; dy <= bestDy + 3; dy++) for (int dx = bestDx - 3; dx <= bestDx + 3; dx++) {
-            double error = sampledError(reference, actual, dx, dy, 3);
-            if (error < bestError) { bestError = error; bestDx = dx; bestDy = dy; }
-        }
-        BufferedImage heatmap = copy(actual); long totalDiff = 0, changed = 0, compared = 0;
-        for (int y = 0; y < actual.getHeight(); y++) for (int x = 0; x < actual.getWidth(); x++) {
-            int rx = x - bestDx, ry = y - bestDy;
-            if (rx < 0 || ry < 0 || rx >= reference.getWidth() || ry >= reference.getHeight()) continue;
-            int diff = Math.abs(luminance(reference.getRGB(rx, ry)) - luminance(actual.getRGB(x, y)));
-            totalDiff += diff; compared++; if (diff > 38) changed++;
-            if (diff > 18) heatmap.setRGB(x, y, blend(heatmap.getRGB(x, y), 0xFFEF4444, Math.min(0.84, 0.28 + diff / 330.0)));
-        }
-        double meanDiff = compared == 0 ? 255 : totalDiff / (double) compared;
+
+        double meanDifference =
+                comparedPixels == 0 ? 255 : totalDifference / (double) comparedPixels;
+        double changedPercent =
+                comparedPixels == 0 ? 100 : changedPixels * 100.0 / comparedPixels;
+
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("similarityPercent", round(Math.max(0, 100.0 * (1.0 - meanDiff / 255.0))));
-        result.put("changedAreaPercent", round(compared == 0 ? 100 : changed * 100.0 / compared));
-        result.put("alignment", Map.of("offsetX", bestDx, "offsetY", bestDy));
+        result.put(
+                "similarityPercent",
+                round(Math.max(0, 100.0 * (1.0 - meanDifference / 255.0))));
+        result.put("changedAreaPercent", round(changedPercent));
+        result.put(
+                "alignment",
+                Map.of("offsetX", alignment.offsetX, "offsetY", alignment.offsetY));
         result.put("differenceHeatmap", pngDataUrl(heatmap));
         result.put("method", "亮度归一化、平移对齐与像素差异热力图");
-        result.put("warnings", List.of("拍摄角度差异较大时应先透视校正；当前分数用于初筛，不替代工程验收。"));
+        result.put(
+                "warnings",
+                List.of("拍摄角度差异较大时应先透视校正；当前分数用于初筛，不替代工程验收。"));
         return result;
+    }
+
+    private boolean[][] findDarkPixels(BufferedImage image) {
+        boolean[][] darkPixels = new boolean[image.getHeight()][image.getWidth()];
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                darkPixels[y][x] = luminance(image.getRGB(x, y)) < DARK_PIXEL_THRESHOLD;
+            }
+        }
+        return darkPixels;
+    }
+
+    private int classifyDarkPixels(
+            boolean[][] darkPixels, boolean[][] wallPixels, boolean[][] thinPixels) {
+        int wallPixelCount = 0;
+        for (int y = 0; y < darkPixels.length; y++) {
+            for (int x = 0; x < darkPixels[0].length; x++) {
+                if (!darkPixels[y][x]) {
+                    continue;
+                }
+                wallPixels[y][x] = countNearby(darkPixels, x, y, 2) >= 8;
+                thinPixels[y][x] = !wallPixels[y][x];
+                if (wallPixels[y][x]) {
+                    wallPixelCount++;
+                }
+            }
+        }
+        return wallPixelCount;
+    }
+
+    private BufferedImage annotateFloorPlan(
+            BufferedImage image,
+            boolean[][] wallPixels,
+            boolean[][] thinPixels,
+            List<Component> rooms) {
+        BufferedImage annotated = copy(image);
+        Graphics2D graphics = annotated.createGraphics();
+        graphics.setComposite(AlphaComposite.SrcOver.derive(0.22f));
+
+        for (int index = 0; index < rooms.size(); index++) {
+            Component room = rooms.get(index);
+            graphics.setColor(ROOM_COLORS[index % ROOM_COLORS.length]);
+            graphics.fillRect(
+                    room.minX,
+                    room.minY,
+                    room.maxX - room.minX + 1,
+                    room.maxY - room.minY + 1);
+        }
+        graphics.dispose();
+
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                if (wallPixels[y][x]) {
+                    annotated.setRGB(
+                            x, y, blend(annotated.getRGB(x, y), 0xFFE11D48, 0.62));
+                } else if (thinPixels[y][x]) {
+                    annotated.setRGB(
+                            x, y, blend(annotated.getRGB(x, y), 0xFF06B6D4, 0.70));
+                }
+            }
+        }
+        return annotated;
+    }
+
+    private Alignment findBestAlignment(BufferedImage reference, BufferedImage actual) {
+        Alignment best = new Alignment(0, 0, Double.POSITIVE_INFINITY);
+        for (int offsetY = -24; offsetY <= 24; offsetY += 4) {
+            for (int offsetX = -24; offsetX <= 24; offsetX += 4) {
+                best = betterAlignment(reference, actual, offsetX, offsetY, 5, best);
+            }
+        }
+
+        int coarseX = best.offsetX;
+        int coarseY = best.offsetY;
+        for (int offsetY = coarseY - 3; offsetY <= coarseY + 3; offsetY++) {
+            for (int offsetX = coarseX - 3; offsetX <= coarseX + 3; offsetX++) {
+                best = betterAlignment(reference, actual, offsetX, offsetY, 3, best);
+            }
+        }
+        return best;
+    }
+
+    private Alignment betterAlignment(
+            BufferedImage reference,
+            BufferedImage actual,
+            int offsetX,
+            int offsetY,
+            int sampleStep,
+            Alignment currentBest) {
+        double error = sampledError(reference, actual, offsetX, offsetY, sampleStep);
+        if (error < currentBest.error) {
+            return new Alignment(offsetX, offsetY, error);
+        }
+        return currentBest;
     }
 
     private BufferedImage read(byte[] bytes) throws Exception {
         BufferedImage image = ImageIO.read(new ByteArrayInputStream(bytes));
-        if (image == null) throw new IllegalArgumentException("无法读取图片，请使用 PNG 或 JPG"); return image;
+        if (image == null) {
+            throw new IllegalArgumentException("无法读取图片，请使用 PNG 或 JPG");
+        }
+        return image;
     }
-    private BufferedImage scaleDown(BufferedImage image, int maxSide) {
-        double scale = Math.min(1.0, maxSide / (double) Math.max(image.getWidth(), image.getHeight()));
-        return scale == 1.0 ? copy(image) : resize(image, Math.max(1, (int)(image.getWidth()*scale)), Math.max(1, (int)(image.getHeight()*scale)));
-    }
-    private BufferedImage fit(BufferedImage image, int width, int height) {
-        BufferedImage output = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB); Graphics2D g = output.createGraphics();
-        g.setColor(Color.WHITE); g.fillRect(0, 0, width, height);
-        double scale = Math.min(width/(double)image.getWidth(), height/(double)image.getHeight()); int w=(int)(image.getWidth()*scale), h=(int)(image.getHeight()*scale);
-        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-        g.drawImage(image, (width-w)/2, (height-h)/2, w, h, null); g.dispose(); return output;
-    }
-    private BufferedImage resize(BufferedImage source, int width, int height) {
-        BufferedImage output = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB); Graphics2D g = output.createGraphics();
-        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-        g.drawImage(source, 0, 0, width, height, null); g.dispose(); return output;
-    }
-    private BufferedImage copy(BufferedImage source) {
-        BufferedImage output = new BufferedImage(source.getWidth(), source.getHeight(), BufferedImage.TYPE_INT_ARGB);
-        Graphics2D g = output.createGraphics(); g.drawImage(source, 0, 0, null); g.dispose(); return output;
-    }
-    private int luminance(int rgb) { return (int)(0.2126*((rgb>>16)&255)+0.7152*((rgb>>8)&255)+0.0722*(rgb&255)); }
-    private int countNearby(boolean[][] mask, int x, int y, int radius) {
-        int count=0; for(int yy=Math.max(0,y-radius);yy<=Math.min(mask.length-1,y+radius);yy++)
-            for(int xx=Math.max(0,x-radius);xx<=Math.min(mask[0].length-1,x+radius);xx++) if(mask[yy][xx]) count++; return count;
-    }
-    private boolean[][] dilate(boolean[][] input,int radius){int h=input.length,w=input[0].length;boolean[][] out=new boolean[h][w];
-        for(int y=0;y<h;y++)for(int x=0;x<w;x++)if(input[y][x])for(int yy=Math.max(0,y-radius);yy<=Math.min(h-1,y+radius);yy++)
-            for(int xx=Math.max(0,x-radius);xx<=Math.min(w-1,x+radius);xx++)out[yy][xx]=true;return out;}
-    private boolean[][] invert(boolean[][] input){boolean[][] out=new boolean[input.length][input[0].length];
-        for(int y=0;y<input.length;y++)for(int x=0;x<input[0].length;x++)out[y][x]=!input[y][x];return out;}
-    private List<Component> components(boolean[][] mask,int minArea){int h=mask.length,w=mask[0].length;boolean[][] seen=new boolean[h][w];List<Component> result=new ArrayList<>();int[] dx={1,-1,0,0},dy={0,0,1,-1};
-        for(int sy=0;sy<h;sy++)for(int sx=0;sx<w;sx++){if(!mask[sy][sx]||seen[sy][sx])continue;Component c=new Component(sx,sy);ArrayDeque<int[]> q=new ArrayDeque<>();q.add(new int[]{sx,sy});seen[sy][sx]=true;
-            while(!q.isEmpty()){int[]p=q.removeFirst();int x=p[0],y=p[1];c.add(x,y,w,h);for(int i=0;i<4;i++){int nx=x+dx[i],ny=y+dy[i];if(nx>=0&&ny>=0&&nx<w&&ny<h&&mask[ny][nx]&&!seen[ny][nx]){seen[ny][nx]=true;q.addLast(new int[]{nx,ny});}}}
-            if(c.area>=minArea)result.add(c);}return result;}
-    private double sampledError(BufferedImage reference,BufferedImage actual,int dx,int dy,int step){long error=0,count=0;
-        for(int y=0;y<actual.getHeight();y+=step)for(int x=0;x<actual.getWidth();x+=step){int rx=x-dx,ry=y-dy;if(rx>=0&&ry>=0&&rx<reference.getWidth()&&ry<reference.getHeight()){error+=Math.abs(luminance(reference.getRGB(rx,ry))-luminance(actual.getRGB(x,y)));count++;}}
-        return count==0?Double.POSITIVE_INFINITY:error/(double)count;}
-    private int blend(int base,int overlay,double alpha){int br=(base>>16)&255,bg=(base>>8)&255,bb=base&255,or=(overlay>>16)&255,og=(overlay>>8)&255,ob=overlay&255;
-        int r=(int)(br*(1-alpha)+or*alpha),g=(int)(bg*(1-alpha)+og*alpha),b=(int)(bb*(1-alpha)+ob*alpha);return 0xFF000000|(r<<16)|(g<<8)|b;}
-    private String pngDataUrl(BufferedImage image)throws Exception{ByteArrayOutputStream output=new ByteArrayOutputStream();ImageIO.write(image,"png",output);return "data:image/png;base64,"+Base64.getEncoder().encodeToString(output.toByteArray());}
-    private double round(double value){return Math.round(value*10.0)/10.0;}
 
-    private static class Component{int area=0,minX,minY,maxX,maxY;boolean touchesBorder;Component(int x,int y){minX=maxX=x;minY=maxY=y;}
-        void add(int x,int y,int width,int height){area++;minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);touchesBorder|=x==0||y==0||x==width-1||y==height-1;}
-        Map<String,Object> asMap(){return Map.of("areaPixels",area,"x",minX,"y",minY,"width",maxX-minX+1,"height",maxY-minY+1);}}
+    private BufferedImage scaleDown(BufferedImage image, int maxSide) {
+        double scale =
+                Math.min(1.0, maxSide / (double) Math.max(image.getWidth(), image.getHeight()));
+        if (scale == 1.0) {
+            return copy(image);
+        }
+        int width = Math.max(1, (int) (image.getWidth() * scale));
+        int height = Math.max(1, (int) (image.getHeight() * scale));
+        return resize(image, width, height);
+    }
+
+    private BufferedImage fit(BufferedImage image, int width, int height) {
+        BufferedImage output = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = output.createGraphics();
+        graphics.setColor(Color.WHITE);
+        graphics.fillRect(0, 0, width, height);
+
+        double scale =
+                Math.min(
+                        width / (double) image.getWidth(),
+                        height / (double) image.getHeight());
+        int scaledWidth = (int) (image.getWidth() * scale);
+        int scaledHeight = (int) (image.getHeight() * scale);
+
+        graphics.setRenderingHint(
+                RenderingHints.KEY_INTERPOLATION,
+                RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        graphics.drawImage(
+                image,
+                (width - scaledWidth) / 2,
+                (height - scaledHeight) / 2,
+                scaledWidth,
+                scaledHeight,
+                null);
+        graphics.dispose();
+        return output;
+    }
+
+    private BufferedImage resize(BufferedImage source, int width, int height) {
+        BufferedImage output =
+                new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = output.createGraphics();
+        graphics.setRenderingHint(
+                RenderingHints.KEY_INTERPOLATION,
+                RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        graphics.drawImage(source, 0, 0, width, height, null);
+        graphics.dispose();
+        return output;
+    }
+
+    private BufferedImage copy(BufferedImage source) {
+        BufferedImage output =
+                new BufferedImage(
+                        source.getWidth(), source.getHeight(), BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = output.createGraphics();
+        graphics.drawImage(source, 0, 0, null);
+        graphics.dispose();
+        return output;
+    }
+
+    private int luminance(int rgb) {
+        int red = (rgb >> 16) & 255;
+        int green = (rgb >> 8) & 255;
+        int blue = rgb & 255;
+        return (int) (0.2126 * red + 0.7152 * green + 0.0722 * blue);
+    }
+
+    private int countNearby(boolean[][] mask, int x, int y, int radius) {
+        int count = 0;
+        int startY = Math.max(0, y - radius);
+        int endY = Math.min(mask.length - 1, y + radius);
+        int startX = Math.max(0, x - radius);
+        int endX = Math.min(mask[0].length - 1, x + radius);
+
+        for (int nearbyY = startY; nearbyY <= endY; nearbyY++) {
+            for (int nearbyX = startX; nearbyX <= endX; nearbyX++) {
+                if (mask[nearbyY][nearbyX]) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private boolean[][] dilate(boolean[][] input, int radius) {
+        int height = input.length;
+        int width = input[0].length;
+        boolean[][] output = new boolean[height][width];
+
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                if (!input[y][x]) {
+                    continue;
+                }
+                for (int nearbyY = Math.max(0, y - radius);
+                        nearbyY <= Math.min(height - 1, y + radius);
+                        nearbyY++) {
+                    for (int nearbyX = Math.max(0, x - radius);
+                            nearbyX <= Math.min(width - 1, x + radius);
+                            nearbyX++) {
+                        output[nearbyY][nearbyX] = true;
+                    }
+                }
+            }
+        }
+        return output;
+    }
+
+    private boolean[][] invert(boolean[][] input) {
+        boolean[][] output = new boolean[input.length][input[0].length];
+        for (int y = 0; y < input.length; y++) {
+            for (int x = 0; x < input[0].length; x++) {
+                output[y][x] = !input[y][x];
+            }
+        }
+        return output;
+    }
+
+    private List<Component> components(boolean[][] mask, int minimumArea) {
+        int height = mask.length;
+        int width = mask[0].length;
+        boolean[][] seen = new boolean[height][width];
+        List<Component> result = new ArrayList<>();
+
+        for (int startY = 0; startY < height; startY++) {
+            for (int startX = 0; startX < width; startX++) {
+                if (!mask[startY][startX] || seen[startY][startX]) {
+                    continue;
+                }
+                Component component =
+                        collectComponent(mask, seen, startX, startY, width, height);
+                if (component.area >= minimumArea) {
+                    result.add(component);
+                }
+            }
+        }
+        return result;
+    }
+
+    private Component collectComponent(
+            boolean[][] mask,
+            boolean[][] seen,
+            int startX,
+            int startY,
+            int width,
+            int height) {
+        Component component = new Component(startX, startY);
+        ArrayDeque<int[]> queue = new ArrayDeque<>();
+        queue.add(new int[] {startX, startY});
+        seen[startY][startX] = true;
+
+        while (!queue.isEmpty()) {
+            int[] point = queue.removeFirst();
+            int x = point[0];
+            int y = point[1];
+            component.add(x, y, width, height);
+
+            for (int index = 0; index < NEIGHBOR_X.length; index++) {
+                int nearbyX = x + NEIGHBOR_X[index];
+                int nearbyY = y + NEIGHBOR_Y[index];
+                if (nearbyX >= 0
+                        && nearbyY >= 0
+                        && nearbyX < width
+                        && nearbyY < height
+                        && mask[nearbyY][nearbyX]
+                        && !seen[nearbyY][nearbyX]) {
+                    seen[nearbyY][nearbyX] = true;
+                    queue.addLast(new int[] {nearbyX, nearbyY});
+                }
+            }
+        }
+        return component;
+    }
+
+    private double sampledError(
+            BufferedImage reference,
+            BufferedImage actual,
+            int offsetX,
+            int offsetY,
+            int step) {
+        long error = 0;
+        long count = 0;
+        for (int y = 0; y < actual.getHeight(); y += step) {
+            for (int x = 0; x < actual.getWidth(); x += step) {
+                int referenceX = x - offsetX;
+                int referenceY = y - offsetY;
+                if (contains(reference, referenceX, referenceY)) {
+                    error += Math.abs(
+                            luminance(reference.getRGB(referenceX, referenceY))
+                                    - luminance(actual.getRGB(x, y)));
+                    count++;
+                }
+            }
+        }
+        return count == 0 ? Double.POSITIVE_INFINITY : error / (double) count;
+    }
+
+    private boolean contains(BufferedImage image, int x, int y) {
+        return x >= 0 && y >= 0 && x < image.getWidth() && y < image.getHeight();
+    }
+
+    private int blend(int base, int overlay, double alpha) {
+        int baseRed = (base >> 16) & 255;
+        int baseGreen = (base >> 8) & 255;
+        int baseBlue = base & 255;
+        int overlayRed = (overlay >> 16) & 255;
+        int overlayGreen = (overlay >> 8) & 255;
+        int overlayBlue = overlay & 255;
+
+        int red = (int) (baseRed * (1 - alpha) + overlayRed * alpha);
+        int green = (int) (baseGreen * (1 - alpha) + overlayGreen * alpha);
+        int blue = (int) (baseBlue * (1 - alpha) + overlayBlue * alpha);
+        return 0xFF000000 | (red << 16) | (green << 8) | blue;
+    }
+
+    private String pngDataUrl(BufferedImage image) throws Exception {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", output);
+        return "data:image/png;base64,"
+                + Base64.getEncoder().encodeToString(output.toByteArray());
+    }
+
+    private double round(double value) {
+        return Math.round(value * 10.0) / 10.0;
+    }
+
+    private record Alignment(int offsetX, int offsetY, double error) {}
+
+    private static class Component {
+        private int area;
+        private int minX;
+        private int minY;
+        private int maxX;
+        private int maxY;
+        private boolean touchesBorder;
+
+        Component(int x, int y) {
+            minX = x;
+            maxX = x;
+            minY = y;
+            maxY = y;
+        }
+
+        void add(int x, int y, int width, int height) {
+            area++;
+            minX = Math.min(minX, x);
+            minY = Math.min(minY, y);
+            maxX = Math.max(maxX, x);
+            maxY = Math.max(maxY, y);
+            touchesBorder |= x == 0 || y == 0 || x == width - 1 || y == height - 1;
+        }
+
+        Map<String, Object> asMap() {
+            return Map.of(
+                    "areaPixels", area,
+                    "x", minX,
+                    "y", minY,
+                    "width", maxX - minX + 1,
+                    "height", maxY - minY + 1);
+        }
+    }
 }

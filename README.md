@@ -1,9 +1,9 @@
 # Cabinet Vision AI
 
-Java 21 + Spring Boot 橱柜设计与视觉分析个人项目。网页包括两个工作区：
+基于 Java 21 与 Spring Boot 的橱柜设计和视觉分析系统，包含两个工作区：
 
-- 大模型橱柜设计：上传 DXF 墙体图纸，结合预算、风格和电器尺寸生成建议与最终 DXF。
-- 视觉分析实验室：户型图区域分割、DXF 结构解析、效果图与施工结果匹配。
+- 设计工作区：解析 DXF 墙体图纸，结合预算、风格与电器尺寸生成布局建议和设计 DXF。
+- 视觉工作区：分析户型图区域、提取 DXF 结构，并比较效果图与施工图之间的差异。
 
 ## 本地运行
 
@@ -11,24 +11,35 @@ Java 21 + Spring Boot 橱柜设计与视觉分析个人项目。网页包括两�
 powershell -ExecutionPolicy Bypass -File .\run-with-ai.ps1
 ```
 
-访问 `http://localhost:8081`。API Key 通过启动脚本输入，不写入代码。
+访问 <http://localhost:8081>。AI 服务的 API Key 通过启动脚本传入，不保存在代码或配置文件中。
 
 ## 视觉分析接口
 
-- `POST /api/vision/floorplan`：上传 PNG/JPG 户型图，返回墙体候选、门窗细线候选、封闭房间区域指标与标注图。
-- `POST /api/vision/cad-structure`：上传 ASCII DXF，返回图层、图元类型、数量和坐标范围。
-- `POST /api/vision/match`：上传效果图与施工图，返回平移对齐、相似度、变化面积和差异热力图。
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/vision/floorplan` | 检测墙体、门窗细线候选与封闭房间区域 |
+| `POST` | `/api/vision/cad-structure` | 解析 ASCII DXF 的图层、图元、数量和坐标范围 |
+| `POST` | `/api/vision/match` | 对齐两张图像并返回相似度、变化面积和差异热力图 |
 
-图像模块当前采用本地 Java 启发式算法，适合 MVP 验证与流程演示，不冒充训练完成的语义分割模型。后续可在不改变网页调用方式的前提下替换为 ONNX/OpenCV 推理服务。
+户型图与图像匹配目前采用灰度阈值、形态学、连通区域和平移搜索等本地算法，无需额外视觉服务。输出适合辅助检查，复杂扫描图、透视变化和非标准制图符号仍需人工复核。
 
-## 云端部署
+## 部署
 
-- `docs/` 由 GitHub Actions 发布到 GitHub Pages。
-- Spring Boot 后端通过 `Dockerfile` 和 `render.yaml` 部署到 Render。
-- `AI_API_KEY` 仅保存在 Render 环境变量中。
+- `docs/` 保存 GitHub Pages 使用的静态前端。
+- Spring Boot 后端可使用 `Dockerfile` 与 `render.yaml` 部署到 Render。
+- `AI_API_KEY` 通过部署环境变量配置。
 
-## 编译验证
+## 构建与测试
 
 ```powershell
-mvn -q -DskipTests package
+mvn test
+mvn -DskipTests package
 ```
+
+## 技术栈
+
+- Java 21、Spring Boot、Maven
+- HTML、CSS、JavaScript
+- ASCII DXF 解析与生成
+- Java2D 图像处理
+- Docker、GitHub Pages、Render

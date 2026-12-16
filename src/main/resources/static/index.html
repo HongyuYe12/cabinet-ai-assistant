@@ -33,7 +33,7 @@
     </div>
 
     <div id="vision-workspace" class="workspace">
-      <section class="vision-intro panel"><div><p class="eyebrow">COMPUTER VISION MVP</p><h2>三个可运行的视觉分析模块</h2><p>当前采用本地启发式视觉算法，适合原型验证和简历演示。结果均提供量化指标与可视化输出。</p></div><span class="status-badge">无需额外 API</span></section>
+      <section class="vision-intro panel"><div><p class="eyebrow">COMPUTER VISION</p><h2>三个视觉分析模块</h2><p>本地视觉算法提供量化指标与可视化结果，可用于户型图解析、CAD 结构检查和施工差异初筛。</p></div><span class="status-badge">无需额外 API</span></section>
       <div class="module-grid">
         <article class="module-card"><div class="module-index">01</div><h2>户型图区域分割</h2><p>分析墙体、门窗细线候选与封闭房间区域，生成彩色标注图。</p><form id="floorplan-form" class="tool-form"><label>户型图图片<input name="file" type="file" accept="image/png,image/jpeg" required></label><button type="submit">开始分割分析</button></form><div id="floorplan-result" class="tool-result" hidden></div></article>
         <article class="module-card"><div class="module-index">02</div><h2>CAD 图纸结构解析</h2><p>解析 ASCII DXF 的图层、图元类型、数量和整体坐标范围。</p><form id="cad-structure-form" class="tool-form"><label>DXF 图纸<input name="file" type="file" accept=".dxf" required></label><button type="submit">解析图纸结构</button></form><div id="cad-structure-result" class="tool-result" hidden></div></article>
