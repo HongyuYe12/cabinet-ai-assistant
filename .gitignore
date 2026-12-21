@@ -1,5 +1,7 @@
 target/
 target-run/
+tools/*.class
+datasets/*/
 .m2/
 .vscode/*.log
 .idea/
