@@ -18,10 +18,10 @@
         <button data-class="3" data-color="#0ea5e9"><i style="--color:#0ea5e9"></i><span><b>3 窗</b><small>普通窗和飘窗</small></span></button>
         <button data-class="4" data-color="#bbf7d0"><i style="--color:#bbf7d0"></i><span><b>4 房间</b><small>可使用的室内区域</small></span></button>
       </div></section>
-      <section class="controls"><h2>画笔</h2><label>画笔大小 <output id="brush-output">18 px</output><input id="brush-size" type="range" min="2" max="80" value="18"></label><label>标签透明度 <output id="opacity-output">45%</output><input id="opacity" type="range" min="10" max="90" value="45"></label><label>画布缩放 <output id="zoom-output">100%</output><input id="zoom" type="range" min="60" max="160" value="100"></label><button id="undo" class="secondary">撤销 Ctrl+Z</button></section>
+      <section class="controls"><h2>工具</h2><button id="fill-mode" class="secondary">区域填充：关闭</button><label>画笔大小 <output id="brush-output">18 px</output><input id="brush-size" type="range" min="2" max="80" value="18"></label><label>标签透明度 <output id="opacity-output">45%</output><input id="opacity" type="range" min="10" max="90" value="45"></label><label>画布缩放 <output id="zoom-output">100%</output><input id="zoom" type="range" min="60" max="160" value="100"></label><button id="undo" class="secondary">撤销 Ctrl+Z</button></section>
       <section><button id="save" class="save">保存已审核标签</button><p id="status" class="status" role="status">请选择类别后在图片上涂抹。</p></section>
     </aside>
-    <section class="workspace" aria-label="标注画布"><div class="canvas-scroll"><div id="canvas-stack" class="canvas-stack"><canvas id="image-canvas" width="768" height="768"></canvas><canvas id="mask-canvas" width="768" height="768"></canvas></div></div><div class="tips"><b>快捷键：</b>数字0–4切换类别；按住鼠标左键涂抹；Ctrl+Z撤销；←/→切换图片。保存后写入 <code>masks_verified</code>。</div></section>
+    <section class="workspace" aria-label="标注画布"><div class="canvas-scroll"><div id="canvas-stack" class="canvas-stack"><canvas id="image-canvas" width="768" height="768"></canvas><canvas id="mask-canvas" width="768" height="768"></canvas></div></div><div class="tips"><b>快捷键：</b>数字0–4切换类别；按住鼠标左键涂抹；区域填充适合封闭房间；Ctrl+Z撤销；←/→切换图片。</div></section>
   </main>
   <script src="annotate.js"></script>
 </body>
