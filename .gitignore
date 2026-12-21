@@ -2,6 +2,7 @@ target/
 target-run/
 tools/*.class
 datasets/*/
+datasets/real-floorplans-working-*.zip
 .m2/
 .vscode/*.log
 .idea/
