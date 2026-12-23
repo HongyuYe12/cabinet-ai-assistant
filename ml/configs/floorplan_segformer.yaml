@@ -1,0 +1,11 @@
+model_name: nvidia/mit-b0
+num_labels: 5
+image_size: 512
+batch_size: 2
+epochs: 20
+learning_rate: 0.00006
+weight_decay: 0.01
+num_workers: 0
+seed: 20261027
+manifest: ml/data/floorplan_manifest.jsonl
+output_dir: ml/artifacts/segformer-floorplan

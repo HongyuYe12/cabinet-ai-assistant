@@ -2,6 +2,11 @@ target/
 target-run/
 tools/*.class
 datasets/*/
+ml/.venv-ml/
+ml/artifacts/
+ml/data/*.jsonl
+*.pt
+*.onnx
 datasets/real-floorplans-working-*.zip
 .m2/
 .vscode/*.log
